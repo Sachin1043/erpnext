@@ -309,14 +309,53 @@ class StockController(AccountsController):
 
 	def update_billing_percentage(self, update_modified=True):
 		target_ref_field = "amount"
+		target_field = "billed_amt"
+
+		total_amount = total_returned = 0
+		total_qty = total_invoiced_qty = 0
+
 		if self.doctype == "Delivery Note":
-			total_amount = total_returned = 0
 			for item in self.items:
 				total_amount += flt(item.amount)
 				total_returned += flt(item.returned_qty * item.rate)
+				total_qty += flt(item.qty)           
+
+				invoiced_qty = frappe.db.sql("""
+					SELECT IFNULL(SUM(qty), 0)
+					FROM `tabSales Invoice Item`
+					WHERE dn_detail = %s
+					AND docstatus = 1
+				""", item.name)[0][0] or 0
+
+				total_invoiced_qty += flt(invoiced_qty)
+
 
 			if total_returned < total_amount:
 				target_ref_field = {"SUB": ["amount", {"MUL": ["returned_qty", "rate"]}], "as": "ref_amount"}
+				
+			quantity_based_billing = frappe.db.get_single_value(
+				"Selling Settings",
+				"billing_qty"  
+			)
+
+			if quantity_based_billing:
+				# ENABLED use qty based calculation
+				per_billed = 0
+				if total_qty > 0:
+					per_billed = (total_invoiced_qty / total_qty) * 100
+
+				frappe.db.set_value(
+					self.doctype,
+					self.name,
+					"per_billed",
+					per_billed,
+					update_modified=update_modified
+				)
+				self.per_billed = per_billed
+				self.set_status(update=True)
+				return  
+
+			# DISABLED use amount based calculation 
 
 		self._update_percent_field(
 			{
@@ -324,12 +363,11 @@ class StockController(AccountsController):
 				"target_parent_dt": self.doctype,
 				"target_parent_field": "per_billed",
 				"target_ref_field": target_ref_field,
-				"target_field": "billed_amt",
+				"target_field": target_field,
 				"name": self.name,
 			},
 			update_modified,
 		)
-
 	def validate_inspection(self):
 		from erpnext.stock.services.quality_inspection_service import QualityInspectionService
 
